@@ -51,7 +51,6 @@
     }
     button:active { transform: scale(0.98); }
 
-    /* Categories */
     .categories {
       display: flex;
       gap: 8px;
@@ -76,13 +75,11 @@
       color: #ffffff;
     }
 
-    /* TV Remote Focus Ring */
     button:focus, input:focus, select:focus, .channel:focus {
       outline: 3px solid #38bdf8;
       outline-offset: 2px;
     }
 
-    /* Toast Message */
     #toast {
       display: none;
       background: #16a34a;
@@ -94,7 +91,6 @@
       font-weight: 600;
     }
 
-    /* Video & YouTube Player */
     #player-box {
       display: none;
       margin-bottom: 18px;
@@ -113,6 +109,12 @@
       align-items: center;
       gap: 10px;
     }
+    #stream-note {
+      font-size: 12px;
+      color: #38bdf8;
+      margin-left: 8px;
+      font-weight: normal;
+    }
     .player-controls { display: flex; gap: 8px; }
     .small-btn {
       padding: 6px 12px;
@@ -129,7 +131,6 @@
       border: none;
     }
 
-    /* Channel Grid */
     .status {
       color: #94a3b8;
       font-size: 14px;
@@ -178,7 +179,10 @@
   <!-- Player -->
   <div id="player-box">
     <div id="now-playing">
-      <span id="player-title">Playing</span>
+      <div>
+        <span id="player-title">Playing</span>
+        <span id="stream-note"></span>
+      </div>
       <div class="player-controls">
         <button id="cc-btn" class="small-btn" style="display:none;" onclick="toggleSubtitles()">CC: Off</button>
         <button class="small-btn" onclick="closePlayer()">Close</button>
@@ -188,11 +192,11 @@
     <iframe id="yt-frame" style="display:none;" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>
   </div>
 
-  <!-- Add M3U / M3U8 / YouTube Link Box (Starts Empty) -->
+  <!-- Add Link Box -->
   <div class="add-box">
     <div class="add-title">➕ Add .m3u Playlist, .m3u8 Stream, or YouTube Link</div>
     <div class="row">
-      <input id="custom-name" class="name-input" type="text" placeholder="Name (optional, e.g. Spanish Lesson)" />
+      <input id="custom-name" class="name-input" type="text" placeholder="Name (optional)" />
       <input id="custom-url" class="url-input" type="text" placeholder="Paste .m3u, .m3u8, or YouTube link here..." />
       <select id="custom-cat">
         <option value="Auto">Auto Category</option>
@@ -228,7 +232,6 @@
   <script>
     const DEFAULT_M3U = "https://iptv-org.github.io/iptv/index.m3u";
 
-    // Saved data on device
     let customItems = JSON.parse(localStorage.getItem("iptv_custom_items") || "[]");
     let customPlaylists = JSON.parse(localStorage.getItem("iptv_custom_playlists") || "[]");
     let favorites = JSON.parse(localStorage.getItem("iptv_favorites_v2") || "[]");
@@ -281,10 +284,17 @@
       return null;
     }
 
-    // Parse an M3U playlist URL and return channel objects
     async function fetchM3uChannels(url) {
-      const res = await fetch(url);
+      // Try direct first, then proxy if blocked
+      let res;
+      try {
+        res = await fetch(url);
+        if (!res.ok) throw new Error("Direct fetch failed");
+      } catch (e) {
+        res = await fetch(`/api/proxy?url=${encodeURIComponent(url)}`);
+      }
       if (!res.ok) throw new Error("Failed to fetch playlist");
+
       const text = await res.text();
       const lines = text.split("\n").map(l => l.trim());
 
@@ -310,7 +320,6 @@
       return parsed;
     }
 
-    // Add a new M3U, M3U8, or YouTube link without deleting existing channels
     async function addNewLink() {
       const nameInput = document.getElementById("custom-name");
       const urlInput = document.getElementById("custom-url");
@@ -329,19 +338,15 @@
       const cleanPath = url.split("?")[0].toLowerCase();
       const isDirectStream = cleanPath.endsWith(".m3u8") || cleanPath.endsWith(".mp4");
 
-      // Case 1: YouTube video/playlist OR direct .m3u8 stream
       if (isYouTube || isDirectStream) {
         const defaultLabel = isYouTube ? "YouTube Video" : "Live M3U8 Stream";
         const finalName = customName || defaultLabel;
         const finalCat = chosenCat === "Auto" ? detectCategory("", finalName) : chosenCat;
 
         const newItem = { name: finalName, url: url, category: finalCat };
-
-        // Save in custom items (avoid duplicates)
         customItems = [newItem, ...customItems.filter(i => i.url !== url)];
         localStorage.setItem("iptv_custom_items", JSON.stringify(customItems));
 
-        // Clear inputs
         nameInput.value = "";
         urlInput.value = "";
 
@@ -351,7 +356,6 @@
         return;
       }
 
-      // Case 2: Full .m3u playlist URL
       showToast("Loading M3U playlist...");
       try {
         const newChannels = await fetchM3uChannels(url);
@@ -365,7 +369,6 @@
           localStorage.setItem("iptv_custom_playlists", JSON.stringify(customPlaylists));
         }
 
-        // Put newly added playlist channels at the top of the list
         playlistChannels = [...newChannels, ...playlistChannels];
         nameInput.value = "";
         urlInput.value = "";
@@ -373,7 +376,7 @@
         showToast(`Added ${newChannels.length} channels from playlist!`);
         renderChannels();
       } catch (err) {
-        showToast("Could not load M3U link. Make sure it uses https://", true);
+        showToast("Could not load M3U link.", true);
       }
     }
 
@@ -399,7 +402,6 @@
       const status = document.getElementById("status-text");
       list.innerHTML = "";
 
-      // Combine user's custom added links + playlist channels
       const combinedAll = [...customItems, ...playlistChannels];
       const sourceList = activeCategory === "Favorites" ? favorites : combinedAll;
 
@@ -468,13 +470,71 @@
       renderChannels();
     }
 
+    // Loads HLS directly first; automatically retries via Vercel proxy if blocked
+    function startHlsPlayback(video, originalUrl, useProxy) {
+      const note = document.getElementById("stream-note");
+      const ccBtn = document.getElementById("cc-btn");
+
+      if (hls) {
+        hls.destroy();
+        hls = null;
+      }
+
+      const targetUrl = useProxy
+        ? `/api/proxy?url=${encodeURIComponent(originalUrl)}`
+        : originalUrl;
+
+      note.textContent = useProxy ? "(via Proxy)" : "(Connecting...)";
+
+      if (Hls.isSupported()) {
+        hls = new Hls();
+        hls.loadSource(targetUrl);
+        hls.attachMedia(video);
+
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          note.textContent = useProxy ? "(Playing via Proxy)" : "(Playing Direct)";
+          video.play().catch(() => {});
+        });
+
+        hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_, data) => {
+          if (data.subtitleTracks && data.subtitleTracks.length > 0) {
+            ccBtn.style.display = "inline-block";
+            hls.subtitleDisplay = true;
+          }
+        });
+
+        hls.on(Hls.Events.ERROR, (_, data) => {
+          if (data.fatal) {
+            if (!useProxy) {
+              // Direct failed (CORS, http://, or geo-block) -> retry via Vercel proxy
+              startHlsPlayback(video, originalUrl, true);
+            } else {
+              // Both direct and proxy failed -> try raw video tag as last resort
+              hls.destroy();
+              hls = null;
+              video.src = originalUrl;
+              video.play().catch(() => {
+                note.textContent = "(Channel offline or DRM protected)";
+              });
+            }
+          }
+        });
+      } else {
+        // Safari / iOS native HLS
+        video.src = targetUrl;
+        video.play().catch(() => {});
+      }
+    }
+
     function playStream(channel) {
       const box = document.getElementById("player-box");
       const video = document.getElementById("video");
       const ytFrame = document.getElementById("yt-frame");
       const ccBtn = document.getElementById("cc-btn");
+      const note = document.getElementById("stream-note");
 
-      document.getElementById("player-title").textContent = `Now Playing: ${channel.name}`;
+      document.getElementById("player-title").textContent = channel.name;
+      note.textContent = "";
       box.style.display = "block";
       ccBtn.style.display = "none";
       ccEnabled = false;
@@ -497,21 +557,10 @@
         ytFrame.style.display = "none";
         video.style.display = "block";
 
-        if (Hls.isSupported() && channel.url.toLowerCase().includes(".m3u8")) {
-          hls = new Hls();
-          hls.loadSource(channel.url);
-          hls.attachMedia(video);
-
-          hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_, data) => {
-            if (data.subtitleTracks && data.subtitleTracks.length > 0) {
-              ccBtn.style.display = "inline-block";
-              hls.subtitleDisplay = true;
-            }
-          });
-        } else {
-          video.src = channel.url;
-        }
-        video.play().catch(() => {});
+        // Force proxy immediately for http:// or Roku links; otherwise try direct first
+        const needsImmediateProxy =
+          channel.url.startsWith("http://") || channel.url.includes("roku");
+        startHlsPlayback(video, channel.url, needsImmediateProxy);
       }
 
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -549,10 +598,8 @@
       document.getElementById("player-box").style.display = "none";
     }
 
-    // Load user's saved playlists + default iptv-org playlist silently in the background
     async function initApp() {
-      renderChannels(); // Show saved custom items & favorites immediately
-
+      renderChannels();
       const allPlaylistUrls = [...customPlaylists, DEFAULT_M3U];
       for (const plUrl of allPlaylistUrls) {
         try {
