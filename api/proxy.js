@@ -12,7 +12,6 @@ module.exports = async (req, res) => {
   }
 
   try {
-    // Send Roku headers if it's a Roku stream, otherwise standard player headers
     const headers = {
       "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
     };
@@ -27,27 +26,35 @@ module.exports = async (req, res) => {
     }
 
     const contentType = response.headers.get("content-type") || "";
-    const textPreview = contentType.includes("mpegurl") ||
+    const isPlaylist =
+      contentType.includes("mpegurl") ||
       contentType.includes("text") ||
       targetUrl.split("?")[0].toLowerCase().endsWith(".m3u8");
 
-    if (textPreview) {
+    if (isPlaylist) {
       const text = await response.text();
-      // If it's an HLS stream manifest, rewrite internal chunk links through this proxy
       if (text.includes("#EXTM3U")) {
         const rewritten = text
           .split("\n")
           .map((line) => {
             const trimmed = line.trim();
             if (!trimmed) return line;
+
+            // Proxy encryption keys if present
             if (trimmed.startsWith("#")) {
               return trimmed.replace(/URI="([^"]+)"/g, (_, keyUri) => {
                 const absUrl = new URL(keyUri, targetUrl).href;
                 return `URI="/api/proxy?url=${encodeURIComponent(absUrl)}"`;
               });
             }
+
             const absUrl = new URL(trimmed, targetUrl).href;
-            return `/api/proxy?url=${encodeURIComponent(absUrl)}`;
+
+            // Proxy nested .m3u8 sub-playlists, but let heavy video chunks (.ts/.mp4) load DIRECTLY
+            if (absUrl.split("?")[0].toLowerCase().endsWith(".m3u8")) {
+              return `/api/proxy?url=${encodeURIComponent(absUrl)}`;
+            }
+            return absUrl;
           })
           .join("\n");
 
@@ -57,6 +64,7 @@ module.exports = async (req, res) => {
       return res.status(200).send(text);
     }
 
+    // Fallback for any single segment that must pass through proxy
     if (contentType) {
       res.setHeader("Content-Type", contentType);
     }
