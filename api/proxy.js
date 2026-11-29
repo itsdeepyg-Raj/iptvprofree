@@ -40,7 +40,6 @@ module.exports = async (req, res) => {
             const trimmed = line.trim();
             if (!trimmed) return line;
 
-            // Proxy encryption keys if present
             if (trimmed.startsWith("#")) {
               return trimmed.replace(/URI="([^"]+)"/g, (_, keyUri) => {
                 const absUrl = new URL(keyUri, targetUrl).href;
@@ -49,12 +48,7 @@ module.exports = async (req, res) => {
             }
 
             const absUrl = new URL(trimmed, targetUrl).href;
-
-            // Proxy nested .m3u8 sub-playlists, but let heavy video chunks (.ts/.mp4) load DIRECTLY
-            if (absUrl.split("?")[0].toLowerCase().endsWith(".m3u8")) {
-              return `/api/proxy?url=${encodeURIComponent(absUrl)}`;
-            }
-            return absUrl;
+            return `/api/proxy?url=${encodeURIComponent(absUrl)}`;
           })
           .join("\n");
 
@@ -64,7 +58,6 @@ module.exports = async (req, res) => {
       return res.status(200).send(text);
     }
 
-    // Fallback for any single segment that must pass through proxy
     if (contentType) {
       res.setHeader("Content-Type", contentType);
     }
