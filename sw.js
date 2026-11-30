@@ -1,1 +1,1 @@
-self.addEventListener('fetch', () => {}); and link the manifest inside index.html's <head> with <link rel="manifest" href="/manifest.json"> plus <script>navigator.serviceWorker?.register('/sw.js');</script> before </body>
+self.addEventListener('fetch', () => {});
