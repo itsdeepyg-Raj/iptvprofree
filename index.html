@@ -227,7 +227,7 @@
         <button class="small-btn" onclick="closePlayer()">Close</button>
       </div>
     </div>
-    <video id="video" controls autoplay playsinline crossorigin="anonymous"></video>
+    <video id="video" controls autoplay playsinline></video>
     <iframe id="yt-frame" style="display:none;" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>
   </div>
 
@@ -267,7 +267,7 @@
     <button class="cat-btn" data-cat="General" onclick="selectCategory('General')">🌐 General</button>
   </div>
 
-  <div id="status-text" class="status">Loading default channels...</div>
+  <div id="status-text" class="status">Loading channels...</div>
   <div id="channel-list" class="grid"></div>
 
   <script>
@@ -563,7 +563,6 @@
       renderChannels();
     }
 
-    // Detects both WebVTT manifest subtitles and embedded CEA-608/708 closed captions
     function checkAvailableSubtitles() {
       const video = document.getElementById("video");
       const ccBtn = document.getElementById("cc-btn");
@@ -612,7 +611,6 @@
       ccBtn.classList.toggle("cc-on", ccEnabled);
     }
 
-    // Listen for late-arriving embedded closed captions on the video element
     document.getElementById("video").textTracks.addEventListener("addtrack", () => {
       checkAvailableSubtitles();
     });
@@ -633,13 +631,13 @@
 
       if (Hls.isSupported()) {
         hls = new Hls({
-          maxBufferLength: 60,
-          maxMaxBufferLength: 120,
-          fragLoadingMaxRetry: 10,
-          fragLoadingRetryDelay: 1000,
-          manifestLoadingMaxRetry: 6,
-          levelLoadingMaxRetry: 6,
-          startFragPrefetch: true,
+          maxBufferLength: 20,
+          maxMaxBufferLength: 45,
+          manifestLoadingTimeOut: 6000,
+          levelLoadingTimeOut: 6000,
+          fragLoadingTimeOut: 8000,
+          fragLoadingMaxRetry: 4,
+          fragLoadingRetryDelay: 800,
           enableCEA708Captions: true,
           enableWebVTT: true
         });
@@ -673,12 +671,19 @@
             return;
           }
 
-          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && recoveryAttempts < 3) {
+          if (!useProxy) {
+            recoveryAttempts = 0;
+            markUrlAsProxy(originalUrl);
+            startHlsPlayback(video, originalUrl, true);
+            return;
+          }
+
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && recoveryAttempts < 2) {
             recoveryAttempts++;
-            note.textContent = `(Reconnecting ${recoveryAttempts}/3...)`;
+            note.textContent = `(Reconnecting ${recoveryAttempts}/2...)`;
             setTimeout(() => {
               if (hls) hls.startLoad();
-            }, 1500);
+            }, 1000);
             return;
           }
 
@@ -689,13 +694,7 @@
             return;
           }
 
-          if (!useProxy) {
-            recoveryAttempts = 0;
-            markUrlAsProxy(originalUrl);
-            startHlsPlayback(video, originalUrl, true);
-          } else {
-            note.textContent = "(Stream stopped — tap ↻ Reload)";
-          }
+          note.textContent = "(Channel offline or blocked — tap ↻ Reload)";
         });
       } else {
         video.src = targetUrl;
@@ -776,4 +775,25 @@
       ytFrame.src = "";
       if (hls) {
         hls.destroy();
-        hls =
+        hls = null;
+      }
+      document.getElementById("player-box").style.display = "none";
+    }
+
+    async function initApp() {
+      renderChannels();
+      const allPlaylistUrls = [...customPlaylists, DEFAULT_M3U];
+      await Promise.allSettled(
+        allPlaylistUrls.map(async (plUrl) => {
+          const channels = await fetchM3uChannels(plUrl);
+          playlistChannels = [...playlistChannels, ...channels];
+          renderChannels();
+        })
+      );
+    }
+
+    initApp();
+  </script>
+  <script>navigator.serviceWorker?.register('/sw.js');</script>
+</body>
+</html>
