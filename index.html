@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Simple IPTV</title>
+  <link rel="manifest" href="/manifest.json">
   <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
   <style>
     * { box-sizing: border-box; }
@@ -74,6 +75,16 @@
       border-color: #e11d48;
       color: #ffffff;
     }
+    .cat-btn.direct-active {
+      background: #16a34a;
+      border-color: #16a34a;
+      color: #ffffff;
+    }
+    .cat-btn.proxy-active {
+      background: #d97706;
+      border-color: #d97706;
+      color: #ffffff;
+    }
 
     button:focus, input:focus, select:focus, .channel:focus {
       outline: 3px solid #38bdf8;
@@ -108,6 +119,7 @@
       justify-content: space-between;
       align-items: center;
       gap: 10px;
+      flex-wrap: wrap;
     }
     #stream-note {
       font-size: 12px;
@@ -115,13 +127,19 @@
       margin-left: 8px;
       font-weight: normal;
     }
-    .player-controls { display: flex; gap: 8px; }
+    .player-controls {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
     .small-btn {
       padding: 6px 12px;
       font-size: 13px;
       background: #334155;
     }
     .small-btn.cc-on { background: #16a34a; }
+    .small-btn.fav-on { background: #e11d48; }
     video, iframe {
       width: 100%;
       height: 55vh;
@@ -138,7 +156,7 @@
     }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
       gap: 12px;
     }
     .channel {
@@ -159,10 +177,29 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    .channel-cat {
+    .channel-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
       font-size: 12px;
       color: #94a3b8;
-      margin-top: 3px;
+      margin-top: 5px;
+    }
+    .badge {
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .badge-direct {
+      background: rgba(22, 163, 74, 0.2);
+      color: #4ade80;
+      border: 1px solid rgba(74, 222, 128, 0.3);
+    }
+    .badge-proxy {
+      background: rgba(217, 119, 6, 0.2);
+      color: #fbbf24;
+      border: 1px solid rgba(251, 191, 36, 0.3);
     }
     .fav-btn {
       background: transparent;
@@ -184,11 +221,13 @@
         <span id="stream-note"></span>
       </div>
       <div class="player-controls">
+        <button id="player-fav-btn" class="small-btn" onclick="toggleCurrentFav()">🤍 Favorite</button>
         <button id="cc-btn" class="small-btn" style="display:none;" onclick="toggleSubtitles()">CC: Off</button>
+        <button class="small-btn" onclick="reloadCurrentStream()">↻ Reload</button>
         <button class="small-btn" onclick="closePlayer()">Close</button>
       </div>
     </div>
-    <video id="video" controls autoplay playsinline></video>
+    <video id="video" controls autoplay playsinline crossorigin="anonymous"></video>
     <iframe id="yt-frame" style="display:none;" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>
   </div>
 
@@ -215,10 +254,12 @@
     <input id="search" class="search-input" type="text" placeholder="🔍 Search channels or saved videos..." oninput="renderChannels()" />
   </div>
 
-  <!-- Categories + Favorites -->
+  <!-- Categories + Favorites + Direct/Proxy Segregation -->
   <div class="categories">
     <button class="cat-btn active" data-cat="All" onclick="selectCategory('All')">All</button>
     <button id="fav-tab-btn" class="cat-btn" data-cat="Favorites" onclick="selectCategory('Favorites')">❤️ Favorites (0)</button>
+    <button class="cat-btn" data-cat="Direct" onclick="selectCategory('Direct')">⚡ Direct</button>
+    <button class="cat-btn" data-cat="Proxy" onclick="selectCategory('Proxy')">🔀 Proxy</button>
     <button class="cat-btn" data-cat="Movies" onclick="selectCategory('Movies')">🎬 Movies</button>
     <button class="cat-btn" data-cat="Music" onclick="selectCategory('Music')">🎵 Music</button>
     <button class="cat-btn" data-cat="Lifestyle" onclick="selectCategory('Lifestyle')">✈️ Lifestyle</button>
@@ -235,11 +276,32 @@
     let customItems = JSON.parse(localStorage.getItem("iptv_custom_items") || "[]");
     let customPlaylists = JSON.parse(localStorage.getItem("iptv_custom_playlists") || "[]");
     let favorites = JSON.parse(localStorage.getItem("iptv_favorites_v2") || "[]");
+    let knownProxyUrls = new Set(JSON.parse(localStorage.getItem("iptv_proxy_urls") || "[]"));
 
     let playlistChannels = [];
     let activeCategory = "All";
+    let currentChannel = null;
     let hls = null;
     let ccEnabled = false;
+    let recoveryAttempts = 0;
+
+    function isProxyLink(url) {
+      if (!url) return false;
+      if (url.includes("youtube.com") || url.includes("youtu.be")) return false;
+      return (
+        url.startsWith("http://") ||
+        url.toLowerCase().includes("roku") ||
+        knownProxyUrls.has(url)
+      );
+    }
+
+    function markUrlAsProxy(url) {
+      if (!knownProxyUrls.has(url)) {
+        knownProxyUrls.add(url);
+        localStorage.setItem("iptv_proxy_urls", JSON.stringify([...knownProxyUrls]));
+        renderChannels();
+      }
+    }
 
     function showToast(msg, isError = false) {
       const t = document.getElementById("toast");
@@ -285,7 +347,6 @@
     }
 
     async function fetchM3uChannels(url) {
-      // Try direct first, then proxy if blocked
       let res;
       try {
         res = await fetch(url);
@@ -383,9 +444,12 @@
     function selectCategory(category) {
       activeCategory = category;
       document.querySelectorAll(".cat-btn").forEach(btn => {
-        btn.classList.remove("active", "fav-active");
+        btn.classList.remove("active", "fav-active", "direct-active", "proxy-active");
         if (btn.dataset.cat === category) {
-          btn.classList.add(category === "Favorites" ? "fav-active" : "active");
+          if (category === "Favorites") btn.classList.add("fav-active");
+          else if (category === "Direct") btn.classList.add("direct-active");
+          else if (category === "Proxy") btn.classList.add("proxy-active");
+          else btn.classList.add("active");
         }
       });
       renderChannels();
@@ -393,6 +457,21 @@
 
     function updateFavCounter() {
       document.getElementById("fav-tab-btn").textContent = `❤️ Favorites (${favorites.length})`;
+      updatePlayerFavBtn();
+    }
+
+    function updatePlayerFavBtn() {
+      const btn = document.getElementById("player-fav-btn");
+      if (!btn || !currentChannel) return;
+      const isFav = favorites.some(f => f.url === currentChannel.url);
+      btn.textContent = isFav ? "❤️ Favorited" : "🤍 Favorite";
+      btn.classList.toggle("fav-on", isFav);
+    }
+
+    function toggleCurrentFav() {
+      if (currentChannel) {
+        toggleFav(currentChannel);
+      }
     }
 
     function renderChannels() {
@@ -407,9 +486,12 @@
 
       const filtered = sourceList.filter(ch => {
         const matchesSearch = !query || ch.name.toLowerCase().includes(query);
+        const needsProxy = isProxyLink(ch.url);
         const matchesCat =
           activeCategory === "All" ||
           activeCategory === "Favorites" ||
+          (activeCategory === "Direct" && !needsProxy) ||
+          (activeCategory === "Proxy" && needsProxy) ||
           ch.category === activeCategory;
         return matchesSearch && matchesCat;
       });
@@ -419,6 +501,8 @@
 
       shown.forEach(ch => {
         const isFav = favorites.some(f => f.url === ch.url);
+        const needsProxy = isProxyLink(ch.url);
+
         const card = document.createElement("div");
         card.className = "channel";
         card.tabIndex = 0;
@@ -435,12 +519,21 @@
         nameDiv.className = "channel-name";
         nameDiv.textContent = ch.name;
 
-        const catDiv = document.createElement("div");
-        catDiv.className = "channel-cat";
-        catDiv.textContent = ch.category;
+        const metaDiv = document.createElement("div");
+        metaDiv.className = "channel-meta";
+
+        const catSpan = document.createElement("span");
+        catSpan.textContent = ch.category;
+
+        const typeBadge = document.createElement("span");
+        typeBadge.className = `badge ${needsProxy ? "badge-proxy" : "badge-direct"}`;
+        typeBadge.textContent = needsProxy ? "🔀 Proxy" : "⚡ Direct";
+
+        metaDiv.appendChild(typeBadge);
+        metaDiv.appendChild(catSpan);
 
         info.appendChild(nameDiv);
-        info.appendChild(catDiv);
+        info.appendChild(metaDiv);
 
         const favBtn = document.createElement("button");
         favBtn.className = "fav-btn";
@@ -470,10 +563,62 @@
       renderChannels();
     }
 
-    // Loads HLS directly first; automatically retries via Vercel proxy if blocked
+    // Detects both WebVTT manifest subtitles and embedded CEA-608/708 closed captions
+    function checkAvailableSubtitles() {
+      const video = document.getElementById("video");
+      const ccBtn = document.getElementById("cc-btn");
+      const hasHlsSubs = hls && hls.subtitleTracks && hls.subtitleTracks.length > 0;
+      const hasNativeTracks = video.textTracks && video.textTracks.length > 0;
+
+      if (hasHlsSubs || hasNativeTracks) {
+        ccBtn.style.display = "inline-block";
+        applySubtitleState();
+      }
+    }
+
+    function applySubtitleState() {
+      const video = document.getElementById("video");
+      const ccBtn = document.getElementById("cc-btn");
+
+      if (hls && hls.subtitleTracks && hls.subtitleTracks.length > 0) {
+        hls.subtitleDisplay = ccEnabled;
+        if (ccEnabled) {
+          const enIndex = hls.subtitleTracks.findIndex(t =>
+            (t.lang && t.lang.toLowerCase().startsWith("en")) ||
+            (t.name && t.name.toLowerCase().includes("english"))
+          );
+          hls.subtitleTrack = enIndex !== -1 ? enIndex : 0;
+        } else {
+          hls.subtitleTrack = -1;
+        }
+      }
+
+      if (video.textTracks && video.textTracks.length > 0) {
+        let preferredIdx = 0;
+        for (let i = 0; i < video.textTracks.length; i++) {
+          const t = video.textTracks[i];
+          if ((t.language && t.language.toLowerCase().startsWith("en")) ||
+              (t.label && t.label.toLowerCase().includes("english"))) {
+            preferredIdx = i;
+            break;
+          }
+        }
+        for (let i = 0; i < video.textTracks.length; i++) {
+          video.textTracks[i].mode = (ccEnabled && i === preferredIdx) ? "showing" : "disabled";
+        }
+      }
+
+      ccBtn.textContent = ccEnabled ? "CC: On" : "CC: Off";
+      ccBtn.classList.toggle("cc-on", ccEnabled);
+    }
+
+    // Listen for late-arriving embedded closed captions on the video element
+    document.getElementById("video").textTracks.addEventListener("addtrack", () => {
+      checkAvailableSubtitles();
+    });
+
     function startHlsPlayback(video, originalUrl, useProxy) {
       const note = document.getElementById("stream-note");
-      const ccBtn = document.getElementById("cc-btn");
 
       if (hls) {
         hls.destroy();
@@ -484,49 +629,85 @@
         ? `/api/proxy?url=${encodeURIComponent(originalUrl)}`
         : originalUrl;
 
-      note.textContent = useProxy ? "(via Proxy)" : "(Connecting...)";
+      note.textContent = useProxy ? "(Connecting via Proxy...)" : "(Connecting Direct...)";
 
       if (Hls.isSupported()) {
-        hls = new Hls();
+        hls = new Hls({
+          maxBufferLength: 60,
+          maxMaxBufferLength: 120,
+          fragLoadingMaxRetry: 10,
+          fragLoadingRetryDelay: 1000,
+          manifestLoadingMaxRetry: 6,
+          levelLoadingMaxRetry: 6,
+          startFragPrefetch: true,
+          enableCEA708Captions: true,
+          enableWebVTT: true
+        });
+
         hls.loadSource(targetUrl);
         hls.attachMedia(video);
 
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          recoveryAttempts = 0;
           note.textContent = useProxy ? "(Playing via Proxy)" : "(Playing Direct)";
+          checkAvailableSubtitles();
           video.play().catch(() => {});
         });
 
-        hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_, data) => {
-          if (data.subtitleTracks && data.subtitleTracks.length > 0) {
-            ccBtn.style.display = "inline-block";
-            hls.subtitleDisplay = true;
-          }
+        hls.on(Hls.Events.FRAG_LOADED, () => {
+          recoveryAttempts = 0;
+          note.textContent = useProxy ? "(Playing via Proxy)" : "(Playing Direct)";
+          checkAvailableSubtitles();
+        });
+
+        hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, () => {
+          checkAvailableSubtitles();
         });
 
         hls.on(Hls.Events.ERROR, (_, data) => {
-          if (data.fatal) {
-            if (!useProxy) {
-              // Direct failed (CORS, http://, or geo-block) -> retry via Vercel proxy
-              startHlsPlayback(video, originalUrl, true);
-            } else {
-              // Both direct and proxy failed -> try raw video tag as last resort
-              hls.destroy();
-              hls = null;
-              video.src = originalUrl;
-              video.play().catch(() => {
-                note.textContent = "(Channel offline or DRM protected)";
-              });
+          if (!data.fatal) {
+            if (data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR) {
+              note.textContent = "(Buffering...)";
+              hls.startLoad();
             }
+            return;
+          }
+
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && recoveryAttempts < 3) {
+            recoveryAttempts++;
+            note.textContent = `(Reconnecting ${recoveryAttempts}/3...)`;
+            setTimeout(() => {
+              if (hls) hls.startLoad();
+            }, 1500);
+            return;
+          }
+
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && recoveryAttempts < 2) {
+            recoveryAttempts++;
+            note.textContent = "(Recovering playback...)";
+            hls.recoverMediaError();
+            return;
+          }
+
+          if (!useProxy) {
+            recoveryAttempts = 0;
+            markUrlAsProxy(originalUrl);
+            startHlsPlayback(video, originalUrl, true);
+          } else {
+            note.textContent = "(Stream stopped — tap ↻ Reload)";
           }
         });
       } else {
-        // Safari / iOS native HLS
         video.src = targetUrl;
+        video.addEventListener("loadedmetadata", checkAvailableSubtitles, { once: true });
         video.play().catch(() => {});
       }
     }
 
     function playStream(channel) {
+      currentChannel = channel;
+      recoveryAttempts = 0;
+
       const box = document.getElementById("player-box");
       const video = document.getElementById("video");
       const ytFrame = document.getElementById("yt-frame");
@@ -536,6 +717,8 @@
       document.getElementById("player-title").textContent = channel.name;
       note.textContent = "";
       box.style.display = "block";
+      updatePlayerFavBtn();
+
       ccBtn.style.display = "none";
       ccEnabled = false;
       ccBtn.textContent = "CC: Off";
@@ -557,60 +740,40 @@
         ytFrame.style.display = "none";
         video.style.display = "block";
 
-        // Force proxy immediately for http:// or Roku links; otherwise try direct first
-        const needsImmediateProxy =
-          channel.url.startsWith("http://") || channel.url.includes("roku");
+        const needsImmediateProxy = isProxyLink(channel.url);
         startHlsPlayback(video, channel.url, needsImmediateProxy);
       }
 
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
 
-    function toggleSubtitles() {
-      if (!hls || !hls.subtitleTracks.length) return;
-      const ccBtn = document.getElementById("cc-btn");
-      ccEnabled = !ccEnabled;
-
-      if (ccEnabled) {
-        const enIndex = hls.subtitleTracks.findIndex(t =>
-          (t.lang && t.lang.toLowerCase().startsWith("en")) ||
-          (t.name && t.name.toLowerCase().includes("english"))
-        );
-        hls.subtitleTrack = enIndex !== -1 ? enIndex : 0;
-        ccBtn.textContent = "CC: On";
-        ccBtn.classList.add("cc-on");
-      } else {
-        hls.subtitleTrack = -1;
-        ccBtn.textContent = "CC: Off";
-        ccBtn.classList.remove("cc-on");
+    function reloadCurrentStream() {
+      if (currentChannel) {
+        playStream(currentChannel);
       }
     }
 
+    function toggleSubtitles() {
+      const video = document.getElementById("video");
+      const hasHlsSubs = hls && hls.subtitleTracks && hls.subtitleTracks.length > 0;
+      const hasNativeTracks = video.textTracks && video.textTracks.length > 0;
+
+      if (!hasHlsSubs && !hasNativeTracks) {
+        showToast("This channel does not broadcast subtitles.", true);
+        return;
+      }
+
+      ccEnabled = !ccEnabled;
+      applySubtitleState();
+      showToast(ccEnabled ? "Subtitles turned ON" : "Subtitles turned OFF");
+    }
+
     function closePlayer() {
+      currentChannel = null;
       const video = document.getElementById("video");
       const ytFrame = document.getElementById("yt-frame");
       video.pause();
       ytFrame.src = "";
       if (hls) {
         hls.destroy();
-        hls = null;
-      }
-      document.getElementById("player-box").style.display = "none";
-    }
-
-    async function initApp() {
-      renderChannels();
-      const allPlaylistUrls = [...customPlaylists, DEFAULT_M3U];
-      for (const plUrl of allPlaylistUrls) {
-        try {
-          const channels = await fetchM3uChannels(plUrl);
-          playlistChannels = [...playlistChannels, ...channels];
-          renderChannels();
-        } catch (e) {}
-      }
-    }
-
-    initApp();
-  </script>
-</body>
-</html>
+        hls =
