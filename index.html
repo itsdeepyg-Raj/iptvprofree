@@ -121,10 +121,26 @@
       gap: 10px;
       flex-wrap: wrap;
     }
+    .now-playing-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+    #player-channel-select {
+      padding: 6px 10px;
+      font-size: 13px;
+      border-radius: 8px;
+      border: 1px solid #334155;
+      background: #0f1115;
+      color: #f8fafc;
+      max-width: 250px;
+      cursor: pointer;
+    }
     #stream-note {
       font-size: 12px;
       color: #38bdf8;
-      margin-left: 8px;
       font-weight: normal;
     }
     .player-controls {
@@ -216,8 +232,9 @@
   <!-- Player -->
   <div id="player-box">
     <div id="now-playing">
-      <div>
+      <div class="now-playing-left">
         <span id="player-title">Playing</span>
+        <select id="player-channel-select" aria-label="Switch Channel" onchange="switchChannelFromDropdown(this.value)"></select>
         <span id="stream-note"></span>
       </div>
       <div class="player-controls">
@@ -279,6 +296,7 @@
     let knownProxyUrls = new Set(JSON.parse(localStorage.getItem("iptv_proxy_urls") || "[]"));
 
     let playlistChannels = [];
+    let currentFilteredList = [];
     let activeCategory = "All";
     let currentChannel = null;
     let hls = null;
@@ -474,6 +492,47 @@
       }
     }
 
+    function updatePlayerDropdown(shownChannels) {
+      const select = document.getElementById("player-channel-select");
+      if (!select) return;
+      select.innerHTML = "";
+
+      const dropdownList = [...shownChannels];
+      if (currentChannel && !dropdownList.some(ch => ch.url === currentChannel.url)) {
+        dropdownList.unshift(currentChannel);
+      }
+
+      if (dropdownList.length === 0) {
+        const emptyOpt = document.createElement("option");
+        emptyOpt.textContent = "No channels available";
+        select.appendChild(emptyOpt);
+        return;
+      }
+
+      dropdownList.forEach(ch => {
+        const opt = document.createElement("option");
+        opt.value = ch.url;
+        const isFav = favorites.some(f => f.url === ch.url);
+        const tag = isProxyLink(ch.url) ? "🔀" : "⚡";
+        opt.textContent = `${isFav ? "❤️ " : ""}${tag} ${ch.name}`;
+        if (currentChannel && ch.url === currentChannel.url) {
+          opt.selected = true;
+        }
+        select.appendChild(opt);
+      });
+    }
+
+    function switchChannelFromDropdown(selectedUrl) {
+      if (!selectedUrl) return;
+      const combinedAll = [...customItems, ...playlistChannels, ...favorites];
+      const match =
+        currentFilteredList.find(ch => ch.url === selectedUrl) ||
+        combinedAll.find(ch => ch.url === selectedUrl);
+      if (match) {
+        playStream(match);
+      }
+    }
+
     function renderChannels() {
       updateFavCounter();
       const query = document.getElementById("search").value.toLowerCase().trim();
@@ -497,6 +556,8 @@
       });
 
       const shown = filtered.slice(0, 250);
+      currentFilteredList = shown;
+      updatePlayerDropdown(shown);
       status.textContent = `Showing ${shown.length} of ${filtered.length} items`;
 
       shown.forEach(ch => {
@@ -717,6 +778,7 @@
       note.textContent = "";
       box.style.display = "block";
       updatePlayerFavBtn();
+      updatePlayerDropdown(currentFilteredList);
 
       ccBtn.style.display = "none";
       ccEnabled = false;
